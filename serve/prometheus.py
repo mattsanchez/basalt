@@ -517,6 +517,82 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
                     b.add("basalt_gpu_temperature_celsius", "gauge", "GPU temperature in Celsius.", gl, float(g["temp"]))
                 if g.get("power") is not None:
                     b.add("basalt_gpu_power_watts", "gauge", "GPU power draw in Watts.", gl, float(g["power"]))
+                if g.get("fan") is not None:
+                    b.add("basalt_gpu_fan_speed_ratio", "gauge", "GPU fan speed ratio (0 to 1).",
+                          gl, float(g["fan"]) / 100.0)
+                if g.get("sm_clock") is not None:
+                    b.add("basalt_gpu_sm_clock_mhz", "gauge", "GPU SM clock in MHz.", gl, float(g["sm_clock"]))
+                if g.get("mem_clock") is not None:
+                    b.add("basalt_gpu_memory_clock_mhz", "gauge", "GPU memory clock in MHz.", gl, float(g["mem_clock"]))
+                if g.get("ecc_corrected") is not None:
+                    b.add("basalt_gpu_ecc_corrected_total", "counter", "Aggregate corrected ECC memory errors.", gl,
+                          int(g["ecc_corrected"]))
+                if g.get("ecc_uncorrected") is not None:
+                    b.add("basalt_gpu_ecc_uncorrected_total", "counter", "Aggregate uncorrected ECC memory errors.", gl,
+                          int(g["ecc_uncorrected"]))
+            if isinstance(hw.get("cpu_cores"), list):
+                for core, value in enumerate(hw["cpu_cores"]):
+                    if isinstance(value, (int, float)):
+                        b.add("basalt_cpu_utilization_ratio", "gauge", "CPU utilization ratio (0 to 1) for one logical core.",
+                              [("core", str(core))], float(value) / 100.0)
+            if isinstance(hw.get("cpu_freqs"), list):
+                for core, value in enumerate(hw["cpu_freqs"]):
+                    if isinstance(value, (int, float)):
+                        b.add("basalt_cpu_frequency_hz", "gauge", "CPU clock in Hz for one logical core.",
+                              [("core", str(core))], float(value) * 1_000_000)
+            if hw.get("cpu_max_freq") is not None:
+                b.add("basalt_cpu_max_frequency_hz", "gauge", "Maximum CPU clock in Hz.", [], float(hw["cpu_max_freq"]) * 1_000_000)
+            for iface in hw.get("network") or []:
+                if not isinstance(iface, dict) or not iface.get("name"):
+                    continue
+                labels = [("interface", str(iface["name"]))]
+                if iface.get("rx_mb") is not None:
+                    b.add("basalt_network_receive_bytes_per_second", "gauge", "Network receive rate in bytes per second.",
+                          labels, float(iface["rx_mb"]) * 2**20)
+                if iface.get("tx_mb") is not None:
+                    b.add("basalt_network_transmit_bytes_per_second", "gauge", "Network transmit rate in bytes per second.",
+                          labels, float(iface["tx_mb"]) * 2**20)
+                if iface.get("rx_drop") is not None:
+                    b.add("basalt_network_receive_dropped_total", "counter", "Network packets dropped on receive.",
+                          labels, int(iface["rx_drop"]))
+            if hw.get("swap_used") is not None:
+                b.add("basalt_swap_used_bytes", "gauge", "Swap used in bytes.", [], int(hw["swap_used"]))
+            if hw.get("swap_total") is not None:
+                b.add("basalt_swap_total_bytes", "gauge", "Swap total in bytes.", [], int(hw["swap_total"]))
+            for key, name in (("load_1m", "basalt_load_average_1m"), ("load_5m", "basalt_load_average_5m"),
+                              ("load_15m", "basalt_load_average_15m")):
+                if hw.get(key) is not None:
+                    b.add(name, "gauge", "System load average.", [], float(hw[key]))
+            if hw.get("disk_read_mb") is not None:
+                b.add("basalt_disk_read_bytes_per_second", "gauge", "Host disk read rate in bytes per second.", [],
+                      float(hw["disk_read_mb"]) * 2**20)
+            if hw.get("disk_write_mb") is not None:
+                b.add("basalt_disk_write_bytes_per_second", "gauge", "Host disk write rate in bytes per second.", [],
+                      float(hw["disk_write_mb"]) * 2**20)
+            for key, name in (("disk_total", "basalt_disk_total_bytes"), ("disk_used", "basalt_disk_used_bytes"),
+                              ("disk_free", "basalt_disk_free_bytes")):
+                if hw.get(key) is not None:
+                    b.add(name, "gauge", f"Root filesystem {key} in bytes.", [], int(hw[key]))
+            for chip in hw.get("sensors") or []:
+                if not isinstance(chip, dict) or not isinstance(chip.get("readings"), list):
+                    continue
+                for reading in chip["readings"]:
+                    if not isinstance(reading, dict) or not isinstance(reading.get("value"), (int, float)):
+                        continue
+                    labels = [("chip", str(chip.get("name") or "")), ("label", str(reading.get("label") or ""))]
+                    kind = reading.get("kind")
+                    if kind == "temp":
+                        b.add("basalt_sensor_temperature_celsius", "gauge", "Chip sensor temperature in Celsius.",
+                              labels, float(reading["value"]))
+                    elif kind == "fan":
+                        b.add("basalt_sensor_fan_speed_rpm", "gauge", "Chip sensor fan speed in RPM.",
+                              labels, float(reading["value"]))
+                    elif kind == "power":
+                        b.add("basalt_sensor_power_watts", "gauge", "Chip sensor power in Watts.",
+                              labels, float(reading["value"]))
+                    elif kind == "voltage":
+                        b.add("basalt_sensor_voltage_volts", "gauge", "Chip sensor voltage in volts.",
+                              labels, float(reading["value"]))
             if hw.get("ram_used") is not None:
                 b.add("basalt_ram_used_bytes", "gauge", "Host RAM used in bytes.", [], int(hw["ram_used"]))
             if hw.get("ram_total") is not None:

@@ -382,7 +382,7 @@ def hardware_view(now: dict, static: dict, info: dict, cards: dict, l3: list[lis
             gpu["peer_slots"] = c["peer_slots"]
         gpus.append(gpu)
     hw["gpus"] = gpus
-    cores = hw.pop("cpu_cores", None)
+    cores = hw.get("cpu_cores")  # kept beside cpu_ccd: the page shows each core, not just its L3 group
     hw["cpu_ccd"] = None
     if cores and len(l3) > 1:
         loads = [[cores[i] for i in g if i < len(cores)] for g in l3]

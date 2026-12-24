@@ -297,6 +297,30 @@ function cacheList(conv, live) {
   if (restored) rows += kv(esc(BTI18N.t('requests.lastRestore')), num(conv.restored_ms) ? esc(BTI18N.t('requests.restoredTimed', { tokens: fmt(conv.restored), ms: Math.round(conv.restored_ms) })) : esc(BTI18N.t('requests.restoredPlain', { tokens: fmt(conv.restored) })));
   return `<h3>${esc(BTI18N.t('requests.conversationCache'))}</h3><dl class="kv">${rows}</dl>`;
 }
+// engine health figures already in the state but no panel read them: the KV pool, preemptions, decode gaps,
+// draft acceptance over the shown requests, and TTFT percentiles over the same set
+function healthList(live, reqs, gaps, eng) {
+  const rows = [], pool = live.kv || {};
+  if (num(pool.used_tokens))
+    rows.push(kv(esc(BTI18N.t('requests.kvPool')),
+      num(pool.capacity_tokens) && pool.capacity_tokens > 0 ? `${fmt(pool.used_tokens)} <span class="u">/ ${fmt(pool.capacity_tokens)} tok · ${Math.round(pool.used_tokens / pool.capacity_tokens * 100)}%</span>` : `${fmt(pool.used_tokens)} <span class="u">tok</span>`));
+  if (num(live.preempted) || num(eng && eng.preemptions)) rows.push(kv(esc(BTI18N.t('requests.preemptions')),
+    esc(BTI18N.t('requests.preemptionsLine', { now: live.preempted || 0, total: eng && num(eng.preemptions) ? eng.preemptions : 0 }))));
+  if (gaps) {
+    if (num(gaps.gap_max_ms)) rows.push(kv(esc(BTI18N.t('requests.decodeGapMax')), `${Math.round(gaps.gap_max_ms)} <span class="u">ms</span>`));
+    if (num(gaps.decode_tokens) && num(gaps.decode_busy_s) && gaps.decode_busy_s > 0)
+      rows.push(kv(esc(BTI18N.t('requests.decodeBusyRate')), `${(gaps.decode_tokens / gaps.decode_busy_s).toFixed(1)} <span class="u">tok/s</span>`));
+  }
+  const offered = reqs.reduce((t, r) => t + (num(r.drafts_offered) ? r.drafts_offered : 0), 0);
+  const accepted = reqs.reduce((t, r) => t + (num(r.drafts_accepted) ? r.drafts_accepted : 0), 0);
+  if (offered > 0) rows.push(kv(esc(BTI18N.t('requests.draftAcceptance')), `${Math.round(accepted / offered * 100)}% <span class="u">(${fmt(accepted)} / ${fmt(offered)})</span>`));
+  const ttfts = reqs.map(r => r.ttft_s).filter(num).sort((a, b) => a - b);
+  if (ttfts.length) {
+    const pct = p => ttfts[Math.min(ttfts.length - 1, Math.ceil(p * ttfts.length) - 1)];
+    rows.push(kv(esc(BTI18N.t('requests.ttftRecent')), esc(BTI18N.t('requests.ttftLine', { p50: pct(.5).toFixed(1), p95: pct(.95).toFixed(1), n: ttfts.length }))));
+  }
+  return rows.length ? `<h3>${esc(BTI18N.t('requests.health'))}</h3><dl class="kv">${rows.join("")}</dl>` : "";
+}
 // the pane's skeleton is built once and the queue and the table below it are patched in place, so a running request
 // updates its own row instead of rebuilding the whole pane every poll. A DOM that does not parse innerHTML (the tests')
 // never finds the skeleton's holes and falls back to drawing the whole pane, as before.
@@ -357,5 +381,5 @@ function reqTable(host, live, reqs, multi) {
   // every row this tick did not pair goes, keyed or not, so a stray can never drain one tick at a time
   for (const tr of [...tb.children]) if (!paired.has(tr)) tr.remove();
 }
-return { link, bar, kv, drawSlots, ctxHistory, lastList, cacheList, drawReq };
+return { link, bar, kv, drawSlots, ctxHistory, lastList, cacheList, healthList, drawReq };
 })();

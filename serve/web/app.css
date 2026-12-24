@@ -473,11 +473,16 @@ table.mini td { padding: 4px 8px 4px 0; line-height: 16px; border-top: 1px solid
 .cells dd .u { font-weight: 400; font-size: var(--fs-meta); }
 .hw-s .cells { grid-template-columns: 1fr 1fr; }
 .gpu .vb { display: flex; flex-direction: column; gap: 8px; }
-.hw { height: 100%; align-content: start; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 56px; }
+/* the GPU row takes the width, the host blocks sit in a row under it: nothing spills past the panel on a wide window */
+.hw { height: 100%; align-content: start; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: clamp(28px, 4vh, 48px); }
 .hw-g, .hw-s { min-height: 0; }
-.hw-s { display: flex; flex-direction: column; gap: clamp(12px, calc(2.4 * var(--vh)), 26px); }
+.hw-s { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 40px; align-items: start; }
+.hw-col { display: flex; flex-direction: column; gap: clamp(12px, calc(2.4 * var(--vh)), 26px); min-width: 0; }
 .hw-s .blk { display: flex; flex-direction: column; gap: 8px; }
-.hw-s > * { flex: none; }
+.hw-s .blk > div { min-width: 0; }
+/* one cell per core, intensity = load */
+.core-heat { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; }
+.core-heat i { display: block; aspect-ratio: 1; border-radius: 2px; background: var(--basalt-800); }
 .ccd { display: grid; grid-template-columns: 52px 1fr 40px; align-items: center; gap: 10px; font: 400 var(--fs-meta)/1 var(--font-mono); color: var(--fg-3); }
 .ccd .bar4 { grid-column: auto; }
 .ccd b { text-align: right; color: var(--fg); font-weight: 500; }
@@ -488,7 +493,8 @@ table.mini td { padding: 4px 8px 4px 0; line-height: 16px; border-top: 1px solid
 .gpus.rich.n2 { grid-template-columns: 1fr 1fr; gap: 48px; }
 .gpu.one, .gpu.two { display: flex; flex-direction: column; gap: 14px; }
 .gch3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; }
-.gpu.two .gch3 { gap: 18px; }
+.gch4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; }
+.gpu.two .gch3, .gpu.two .gch4 { gap: 18px; }
 .gpu.two .sb-row .st { display: none; }
 .gfoot { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; font: 400 var(--fs-meta)/1.3 var(--font-mono); color: var(--fg-3); }
 /* the GPU columns fit the panel without scrolling: shorter charts, tighter gaps */
@@ -573,7 +579,8 @@ a.tot { color: inherit; text-decoration: none; }
   .pane#p-req { overflow: auto; }
   .sl2, #p-slots > .sl, .sl2 > .sl { height: auto; }
   .sl .rw:not(.h) { flex: none; }
-  .hw, .sl2, .scards.n2, .scards.n3, .scards.n4, .gpus.rich.n2, .gch3 { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .hw, .sl2, .scards.n2, .scards.n3, .scards.n4, .gpus.rich.n2, .gch3, .gch4 { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .hw-s { grid-template-columns: 1fr 1fr; }
   .scard.full .secs, .scard.half .secs, .scard.quarter .secs { grid-template-columns: 1fr 1fr; row-gap: 16px; }
   .scards, .hw { height: auto; max-height: none; }
   .hw .sb-ch { height: 40px; }
@@ -612,6 +619,7 @@ a.tot { color: inherit; text-decoration: none; }
   .tabs em:not(.hot):not(.warn) { display: none; }
   .rq { height: auto; }
   .pane#p-req { overflow: auto; }
+  .hw-s { grid-template-columns: 1fr; }
   .gpus, .gpus.n3, .gpus.n4, .gpus.n1 .gch { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .gpus.n1 .gpu > .sb-met { max-width: none; }
   .rq table th:nth-child(4), .rq table td:nth-child(4) { display: none; }

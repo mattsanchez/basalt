@@ -89,8 +89,12 @@ class Http(unittest.TestCase):
         self.assertEqual(m["live"]["queue"], [])
         self.assertEqual((m["live"]["state"], m["live"]["queued"]), ("idle", 0))
         self.assertEqual(m["requests"], [])
-        self.assertEqual(set(m["hardware"]), {"gpus", "cpu", "ram_used", "ram_total", "disk_read_mb", "disk_hist", "cpu_ccd",
-                                              "ram_parts"})
+        self.assertEqual(set(m["hardware"]), {"gpus", "cpu", "cpu_cores", "ram_used", "ram_total", "disk_read_mb", "disk_hist",
+                                              "disk_write_mb", "disk_write_hist", "disk_total", "disk_used", "disk_free",
+                                              "sensors", "cpu_freqs", "cpu_governor", "cpu_max_freq", "network",
+                                              "swap_used", "swap_total", "load_1m", "load_5m", "load_15m",
+                                              "ram_hist", "cpu_freq_hist", "network_hist",
+                                              "cpu_ccd", "ram_parts"})
         self.assertIsInstance(m["hardware"]["gpus"], list)
         self.assertEqual(set(m["hardware_static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
         self.assertEqual(set(m["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
@@ -425,8 +429,10 @@ class FakeGpu:
         if self.fail:
             raise OSError("gone")
         return {"util": 10 + self.index, "mem_used": 100 * (self.index + 1), "mem_total": 1000, "temp": 40 + self.index,
+                "fan": 30 + self.index,
                 "power": 50.5 + self.index, "power_limit": 400.0 + 200 * self.index, "pcie_gen": 5, "pcie_gen_max": 5,
-                "pcie_width": 16, "pcie_rx_mb": 1.5, "pcie_tx_mb": 0.5, "unlisted": 1}
+                "pcie_width": 16, "pcie_rx_mb": 1.5, "pcie_tx_mb": 0.5, "sm_clock": 2000 + self.index,
+                "mem_clock": 8000, "ecc_corrected": self.index, "ecc_uncorrected": 0, "unlisted": 1}
 
 
 class SamplerLifetime(unittest.TestCase):
@@ -487,7 +493,10 @@ class PerGpu(unittest.TestCase):
         self.assertEqual(set(snap["static"]), {"gpus", "cpu_name", "cores", "threads", "driver", "cuda"})
         self.assertEqual(set(snap["history"]), {"tok_s", "prefill_tok_s_mean", "slot_tok_s", "gpus"})
         self.assertEqual(set(snap["now"]), {"gpus", "cpu", "cpu_cores", "ram_used", "ram_total", "ram_cached", "disk_read_mb",
-                                            "disk_hist"})
+                                            "disk_write_mb", "disk_hist", "disk_write_hist", "disk_total", "disk_used",
+                                            "disk_free", "sensors", "cpu_freqs", "cpu_governor", "cpu_max_freq", "network",
+                                            "swap_used", "swap_total", "load_1m", "load_5m", "load_15m",
+                                            "ram_hist", "cpu_freq_hist", "network_hist"})
 
     def test_history_keeps_the_speeds_slots_and_cards(self):
         tel = self.sampler(extra=lambda: {"tok_s": 12.3456, "prefill_tok_s_mean": None, "tok_s_mean": 9,
@@ -505,6 +514,18 @@ class PerGpu(unittest.TestCase):
         self.assertEqual(set(g1), {"index", *telemetry.GPU_SERIES})
         self.assertEqual((len(g1["util"]), g1["util"][-1], g1["power"][-1], g1["temp"][-1]), (60, 11, 51.5, 41))
         self.assertNotIn("slot_tok_s", snap["now"])
+
+    def test_ram_freq_and_network_histories(self):
+        tel = self.sampler(gpu_indices=[0], gpu_factory=FakeGpu)
+        for i in range(3):
+            tel.record({"gpus": [], "ram_used": 100 + i, "cpu_freq_mean": 5000.0 + i,
+                        "network": [{"name": "eth0", "rx_mb": float(i), "tx_mb": float(2 * i)}]})
+        snap = tel.snapshot()
+        self.assertEqual(snap["now"]["ram_hist"], [100, 101, 102])
+        self.assertEqual(snap["now"]["cpu_freq_hist"], [5000.0, 5001.0, 5002.0])
+        self.assertEqual(snap["now"]["network_hist"], {"eth0": {"rx": [0.0, 1.0, 2.0], "tx": [0.0, 2.0, 4.0]}})
+        self.assertNotIn("ram_used", snap["history"])
+        self.assertNotIn("cpu_freq_mean", snap["history"])
 
     def test_a_slot_series_starts_when_the_slot_appears(self):
         tel = self.sampler(gpu_indices=[0], gpu_factory=FakeGpu)
@@ -625,17 +646,103 @@ class PerGpu(unittest.TestCase):
         from unittest import mock
 
         tel = Telemetry.__new__(Telemetry)
-        readings = iter([SimpleNamespace(read_bytes=10 << 20),
-                         SimpleNamespace(read_bytes=14 << 20),
-                         SimpleNamespace(read_bytes=2 << 20)])
+        readings = iter([SimpleNamespace(read_bytes=10 << 20, write_bytes=20 << 20),
+                         SimpleNamespace(read_bytes=14 << 20, write_bytes=22 << 20),
+                         SimpleNamespace(read_bytes=2 << 20, write_bytes=22 << 20)])
         tel.ps = SimpleNamespace(disk_io_counters=lambda: next(readings))
         tel._disk_prev = None
         mono = iter([100.0, 102.0, 104.0])
         with mock.patch.object(telemetry.time, "monotonic", lambda: next(mono)), \
                 mock.patch.object(telemetry.time, "time", side_effect=[1000.0, 900.0, 800.0]):
-            self.assertIsNone(tel._disk())
-            self.assertAlmostEqual(tel._disk(), 2.0, places=3)
-            self.assertEqual(tel._disk(), 0.0)
+            self.assertEqual(tel._disk_rates(), (None, None))
+            self.assertEqual(tel._disk_rates(), (2.0, 1.0))
+            self.assertEqual(tel._disk_rates(), (0.0, 0.0))          # read counter wrapped: clamped, not negative
+
+    def test_proc_disk_totals_skips_partitions_and_loop(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "diskstats")
+            with open(path, "w", encoding="ascii") as fp:
+                fp.write("   8       0 sda 10 0 2048 0 20 0 4096 0 0 0 0\n")       # 2048 + 4096 sectors
+                fp.write("   8       1 sda1 0 0 1024 0 0 0 2048 0 0 0 0\n")        # partition: skipped
+                fp.write("   7       0 loop0 0 0 999 0 0 0 999 0 0 0 0\n")          # loop: skipped
+                fp.write(" 259       0 nvme0n1 0 0 512 0 0 0 256 0 0 0 0\n")       # 512 + 256 sectors
+            self.assertEqual(Telemetry._proc_disk_totals(path), ((2048 + 512) * 512, (4096 + 256) * 512))
+        self.assertIsNone(Telemetry._proc_disk_totals("/proc/does-not-exist"))
+
+    def test_nvml_ecc_errors(self):
+        class Lib:
+            def nvmlDeviceGetTotalEccErrors(self, dev, error_type, counter_type, ref):
+                ref._obj.value = 7 if error_type.value == 0 else 2
+                return 0 if counter_type.value == 1 else 3
+        nv = telemetry._Nvml.__new__(telemetry._Nvml)
+        nv.lib, nv.dev = Lib(), ctypes.c_void_p(1)
+        self.assertEqual((nv._ecc(0), nv._ecc(1)), (7, 2))
+
+    def test_cpu_freqs_from_cpufreq(self):
+        with tempfile.TemporaryDirectory() as d:
+            for i, khz in ((0, 5536519), (1, 4000000)):
+                cpu = os.path.join(d, f"cpu{i}", "cpufreq")
+                os.makedirs(cpu)
+                with open(os.path.join(cpu, "scaling_cur_freq"), "w", encoding="ascii") as fp:
+                    fp.write(str(khz))
+            with open(os.path.join(d, "cpu0", "cpufreq", "scaling_governor"), "w", encoding="ascii") as fp:
+                fp.write("powersave")
+            with open(os.path.join(d, "cpu0", "cpufreq", "cpuinfo_max_freq"), "w", encoding="ascii") as fp:
+                fp.write("5658000")
+            self.assertEqual(telemetry._cpu_freqs(d),
+                             {"freqs": [5536, 4000], "governor": "powersave", "max_freq": 5658})
+        self.assertIsNone(telemetry._cpu_freqs("/proc/does-not-exist"))
+
+    def test_net_totals_and_rates_skip_loopback(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "netdev")
+            with open(path, "w", encoding="ascii") as fp:
+                fp.write("Inter-| Receive | Transmit\n")
+                fp.write("lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0\n")
+                fp.write("wlp8s0: 10485760 10 0 3 0 0 0 0 5242880 5 0 0 0 0 0 0\n")
+            self.assertEqual(telemetry._net_totals(path), {"wlp8s0": (10485760, 5242880, 3)})
+            tel = Telemetry.__new__(Telemetry)
+            tel._net_prev = None
+            from unittest import mock
+            with mock.patch.object(telemetry.time, "monotonic", side_effect=[100.0, 102.0]):
+                self.assertIsNone(tel._net_rates(path)[0]["rx_mb"])
+                with open(path, "w", encoding="ascii") as fp:
+                    fp.write("wlp8s0: 20971520 20 0 3 0 0 0 0 10485760 10 0 0 0 0 0 0\n")
+                second = tel._net_rates(path)
+            self.assertEqual((second[0]["rx_mb"], second[0]["tx_mb"], second[0]["rx_total"], second[0]["rx_drop"]),
+                             (5.0, 2.5, 20971520, 3))
+
+    def test_nvml_fan_speed(self):
+        class Lib:
+            def nvmlDeviceGetFanSpeed(self, dev, ref):      # no fan index: the device's (single) fan
+                ref._obj.value = 35
+                return 0
+        nv = telemetry._Nvml.__new__(telemetry._Nvml)
+        nv.lib, nv.dev = Lib(), ctypes.c_void_p(1)
+        self.assertEqual(nv._uint("nvmlDeviceGetFanSpeed"), 35)
+
+    def test_hwmon_sensors_parse_units_labels_and_bad_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            chip = os.path.join(d, "hwmon0")
+            os.mkdir(chip)
+            files = {"name": "k10temp", "temp1_input": "63750", "temp1_label": "Tctl",
+                     "fan1_input": "1200", "power1_input": "17000000", "in0_input": "1375",
+                     "temp2_input": "not-a-number"}
+            for name, value in files.items():
+                with open(os.path.join(chip, name), "w", encoding="ascii") as fp:
+                    fp.write(value)
+            empty = os.path.join(d, "hwmon1")
+            os.mkdir(empty)
+            with open(os.path.join(empty, "name"), "w", encoding="ascii") as fp:
+                fp.write("asus")
+            self.assertEqual(telemetry.read_sensors(d), [
+                {"name": "k10temp", "readings": [
+                    {"label": "fan1", "kind": "fan", "value": 1200},
+                    {"label": "voltage0", "kind": "voltage", "value": 1.375},
+                    {"label": "power1", "kind": "power", "value": 17.0},
+                    {"label": "Tctl", "kind": "temp", "value": 63.75},
+                ]}])
+        self.assertEqual(telemetry.read_sensors("/proc/does-not-exist"), [])
 
     def test_proc_fallbacks_close_file_handles(self):
         import builtins

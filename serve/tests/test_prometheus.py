@@ -570,7 +570,57 @@ class SpillAndTelemetry(unittest.TestCase):
         t = Telemetry.__new__(Telemetry)
         t.ps = SimpleNamespace(disk_io_counters=lambda: None)
         t._disk_prev = None
-        self.assertIsNone(t._disk())
+        self.assertEqual(t._disk_rates(), (None, None))
+
+    def test_hardware_fan_cores_disk_and_sensors(self):
+        p = PromStats().snapshot()
+        m = {"engine": {"model": "M", "max_context": 4096}, "live": {"state": "idle"}, "totals": {},
+             "hardware": {"gpus": [{"name": "Card", "util": 50, "temp": 60, "fan": 35, "power": 200.0,
+                                    "mem_used": 1, "mem_total": 2, "sm_clock": 2500, "mem_clock": 13365,
+                                    "ecc_corrected": 3, "ecc_uncorrected": 0}],
+                          "cpu_cores": [10.0, 20.0, None], "cpu_freqs": [5000, 3000], "cpu_max_freq": 5658,
+                          "network": [{"name": "wlp8s0", "rx_mb": 2.0, "tx_mb": 1.0, "rx_total": 10, "tx_total": 5,
+                                       "rx_drop": 4}],
+                          "swap_used": 100, "swap_total": 2000, "load_1m": 0.5, "load_5m": 0.25, "load_15m": 0.1,
+                          "disk_read_mb": 2.0, "disk_write_mb": 1.0,
+                          "disk_total": 1000, "disk_used": 300, "disk_free": 700,
+                          "sensors": [{"name": "k10temp", "readings": [
+                              {"label": "Tctl", "kind": "temp", "value": 63.75},
+                              {"label": "fan1", "kind": "fan", "value": 1200},
+                              {"label": "PPT", "kind": "power", "value": 17.0},
+                              {"label": "vddgfx", "kind": "voltage", "value": 1.375},
+                              {"label": "junk", "kind": "mystery", "value": 1},
+                              {"label": "bad", "kind": "temp", "value": "hot"}]}]}}
+        text = render_prometheus([(m, p)])
+        assert_valid_prometheus(self, text)
+        self.assertIn('basalt_gpu_fan_speed_ratio{gpu="0",name="Card"} 0.35', text)
+        self.assertIn('basalt_cpu_utilization_ratio{core="0"} 0.1', text)
+        self.assertIn('basalt_cpu_utilization_ratio{core="1"} 0.2', text)
+        self.assertNotIn('core="2"', text)
+        self.assertIn('basalt_disk_read_bytes_per_second 2097152', text)
+        self.assertIn('basalt_disk_write_bytes_per_second 1048576', text)
+        self.assertIn('basalt_disk_total_bytes 1000', text)
+        self.assertIn('basalt_disk_used_bytes 300', text)
+        self.assertIn('basalt_gpu_sm_clock_mhz{gpu="0",name="Card"} 2500', text)
+        self.assertIn('basalt_gpu_memory_clock_mhz{gpu="0",name="Card"} 13365', text)
+        self.assertIn('basalt_gpu_ecc_corrected_total{gpu="0",name="Card"} 3', text)
+        self.assertIn('basalt_gpu_ecc_uncorrected_total{gpu="0",name="Card"} 0', text)
+        self.assertIn('basalt_cpu_frequency_hz{core="1"} 3000000000', text)
+        self.assertIn('basalt_cpu_max_frequency_hz 5658000000', text)
+        self.assertIn('basalt_network_receive_bytes_per_second{interface="wlp8s0"} 2097152', text)
+        self.assertIn('basalt_network_transmit_bytes_per_second{interface="wlp8s0"} 1048576', text)
+        self.assertIn('basalt_network_receive_dropped_total{interface="wlp8s0"} 4', text)
+        self.assertIn('basalt_swap_used_bytes 100', text)
+        self.assertIn('basalt_load_average_1m 0.5', text)
+        self.assertIn('basalt_sensor_temperature_celsius{chip="k10temp",label="Tctl"} 63.75', text)
+        self.assertIn('basalt_sensor_fan_speed_rpm{chip="k10temp",label="fan1"} 1200', text)
+        self.assertIn('basalt_sensor_power_watts{chip="k10temp",label="PPT"} 17', text)
+        self.assertIn('basalt_sensor_voltage_volts{chip="k10temp",label="vddgfx"} 1.375', text)
+        self.assertNotIn("mystery", text)
+        # none of the new families when the hardware block says nothing
+        bare = render_prometheus([({"engine": {"model": "M"}, "live": {"state": "idle"}, "totals": {}}, p)])
+        for name in ("fan_speed_ratio", "cpu_utilization", "disk_read_bytes", "disk_total", "sensor_temperature"):
+            self.assertNotIn(name, bare)
 
 
 if __name__ == "__main__":

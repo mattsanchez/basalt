@@ -11,7 +11,7 @@ class GpuHistory(unittest.TestCase):
         tel.stop()
         tel.record(tel.sample())
         card = tel.snapshot()["history"]["gpus"][0]
-        for key in ("util", "power", "temp", "mem_used", "pcie_rx_mb", "pcie_tx_mb"):
+        for key in ("util", "power", "temp", "fan", "mem_used", "pcie_rx_mb", "pcie_tx_mb", "sm_clock", "mem_clock"):
             self.assertIn(key, card)
             self.assertEqual(len(card[key]), len(card["util"]))
         self.assertEqual(card["mem_used"][-1], 100)              # FakeGpu(0): 100 MiB used

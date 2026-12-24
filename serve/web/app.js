@@ -3,7 +3,7 @@
    stop() when it is hidden; everything that runs on its own (the log stream, the animation frames, the saver) lives between the two. */
 (globalThis.BTViews ??= {}).console = (() => {
 const { $, clamp, num, fmt, clock, gib, esc, html, text, title, tick, storeGet, storeSet, tail, stats, nice, lines, poly, area, baseLine, spark, miniChart, hoverChart, big, dur, cached, usd, heatAt, heatTop } = BTConsoleKit;
-const { link, bar, kv, drawSlots, ctxHistory, lastList, cacheList, drawReq } = BTConsolePanes;
+const { link, bar, kv, drawSlots, ctxHistory, lastList, cacheList, healthList, drawReq } = BTConsolePanes;
 const apiKey = () => BTLock.key();
 let M = null;          // the last combined state snapshot
 let active = false;    // shown: the only time anything here draws or runs
@@ -460,7 +460,7 @@ function sessionList(t) {
 }
 // Stats: the tokens of the recent requests, the last request with the best since the server started, and the totals
 function drawStats(live, reqs) {
-  html($("#p-stats"), `<div class="stats-tab"><div class="rq-side chart">${ctxHistory(reqs)}</div><div class="rq-side fixed">${lastList(reqs, M.best || {})}${cacheList(M.conversation, live)}</div>`
+  html($("#p-stats"), `<div class="stats-tab"><div class="rq-side chart">${ctxHistory(reqs)}</div><div class="rq-side fixed">${lastList(reqs, M.best || {})}${cacheList(M.conversation, live)}${healthList(live, reqs, M.gaps, M.engine)}</div>`
     + `<div class="rq-side fixed">${sessionList(M.totals)}</div></div>`);
 }
 
@@ -478,6 +478,18 @@ function sbPower(h, now, lim) {
 function sbTemp(h, now) {
   const s = stats(h), lo = Math.min(40, s ? Math.floor(s.min) - 5 : 40), hi = Math.max(85, s ? Math.ceil(s.max) + 5 : 85);
   return `<div class="sb-met">${sbRow(esc(BTI18N.t('hardware.temp')), r0(now), "°C", s ? esc(BTI18N.t('hardware.minMaxTemp', { min: Math.round(s.min), max: Math.round(s.max) })) : "")}${sbChart(h, lo, hi, false)}</div>`;
+}
+function sbFan(h, now) {
+  const s = stats(h);
+  return `<div class="sb-met">${sbRow(esc(BTI18N.t('hardware.fan')), num(now) ? `${Math.round(now)}%` : "-", "", s ? esc(BTI18N.t('hardware.minAvg', { min: Math.round(s.min), avg: Math.round(s.avg) })) : "")}${sbChart(h, 0, 100, false)}</div>`;
+}
+// two series on one chart, `a` in the accent colour over `b` in grey (disk read over write, network rx over tx)
+function dualSpark(a, b) {
+  const vals = [...tail(a), ...tail(b)].filter(num);
+  const max = nice(Math.max(10, ...vals));
+  const y = v => 100 - Math.min(v, max) / max * 96 - 2;
+  const draw = (arr, color, fill) => lines(arr, y).map(p => area(p, fill) + poly(p, `stroke="${color}" stroke-width="1.4"`)).join("");
+  return `<div class="spark dual"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}${draw(tail(b), "var(--fg-2)", "rgba(154,164,173,.05)")}${draw(tail(a), "var(--accent)", "rgba(255,122,61,.10)")}</svg></div>`;
 }
 const gpuMeta = g => `${num(g.temp) ? `<b>${Math.round(g.temp)}</b> °C` : ""}${num(g.temp) && link(g) ? " · " : ""}${esc(link(g))}`;
 const vramRow = g => `<div class="sb-met">${sbRow(esc(BTI18N.t('hardware.vram')), num(g.mem_used) ? `${gib(g.mem_used)} / ${gib(g.mem_total)}` : "-", "GiB")}${bar(num(g.mem_total) ? g.mem_used / g.mem_total : 0)}</div>`;
@@ -540,6 +552,8 @@ const when = (v, row) => v == null ? null : row;
 function gpuDetail(g) {
   const sm = g.sm_clock, mem = g.mem_clock, h2d = g.h2d_gbps, held = g.expert_slots, thr = g.throttle;
   return cells([when(sm, [esc(BTI18N.t('hardware.smClock')), `${fmt(sm)} <span class="u">MHz</span>`]), when(mem, [esc(BTI18N.t('hardware.memoryClock')), `${fmt(mem)} <span class="u">MHz</span>`]),
+    g.ecc_corrected != null || g.ecc_uncorrected != null ? [esc(BTI18N.t('hardware.ecc')), `${fmt(g.ecc_corrected)} <span class="u">/ ${fmt(g.ecc_uncorrected)}</span>`] : null,
+    when(num(g.fan), [esc(BTI18N.t('hardware.fan')), `${Math.round(g.fan)}<span class="u">%</span>`]),
     link(g) ? [esc(BTI18N.t('hardware.pcieLink')), esc(link(g))] : null,
     when(h2d, [esc(BTI18N.t('hardware.hostToGpu')), `${h2d} <span class="u">GB/s</span>`, BTI18N.t('hardware.measuredHostToDevice')]),
     [esc(BTI18N.t('hardware.trafficIn')), mb(g.pcie_rx_mb)], [esc(BTI18N.t('hardware.trafficOut')), mb(g.pcie_tx_mb)],
@@ -547,7 +561,7 @@ function gpuDetail(g) {
 }
 function gpuRich(g, h, name, cls) {
   return `<div class="gpu ${cls}"><div class="gh"><span class="gn">${esc(name)}</span><span class="gm">${gpuMeta(g)}</span></div>`
-    + `<div class="gch3">${sbLoad(tail(h.util), g.util)}${sbPower(tail(h.power), g.power, g.power_limit)}${sbTemp(tail(h.temp), g.temp)}</div>`
+    + `<div class="gch4">${sbLoad(tail(h.util), g.util)}${sbPower(tail(h.power), g.power, g.power_limit)}${sbTemp(tail(h.temp), g.temp)}${sbFan(tail(h.fan), g.fan)}</div>`
     + `<section class="vb"><h4>${esc(BTI18N.t('hardware.vram'))} <span>${gib(g.mem_used)} / ${gib(g.mem_total)} GiB</span></h4>${vramSplit(g, cls === "one" ? 960 : 455)}</section>${gpuDetail(g)}</div>`;
 }
 function gpuFoot(g) {
@@ -564,19 +578,40 @@ function drawHw(hw, st, hist, eng) {
     : G.length <= 2 ? `<div class="gpus rich n${G.length}">${G.map(g => gpuRich(g, H[g.index] || {}, title(g), G.length === 1 ? "one" : "two")).join("")}</div>`
     : `<div class="gpus n${G.length}">${G.map(g => sbGpu(g, H[g.index] || {}, title(g), named[g.index], gpuFoot(g))).join("")}</div>`;
   const R = hw.ram_parts, T = hw.ram_total || 1, dh = hw.disk_hist, bw = ahead(hw, "ram_bw_gbs");
-  const ccd = (hw.cpu_ccd || []).map((v, i) => `<div class="ccd"><span>CCD ${i}</span>${bar(num(v) ? v / 100 : 0)}<b>${num(v) ? `${Math.round(v)}%` : "-"}</b></div>`).join("");
+  // one cell per core, intensity = load: 24 rows of bars became two rows of squares
+  const heat = Array.isArray(hw.cpu_cores) && hw.cpu_cores.length
+    ? `<div class="core-heat">${hw.cpu_cores.map((v, i) => `<i style="background:rgba(255,122,61,${num(v) ? (0.12 + 0.88 * clamp(v / 100, 0, 1)).toFixed(2) : 0.06})" title="C${i} · ${num(v) ? Math.round(v) : "-"}%"></i>`).join("")}</div>` : "";
+  const freq = Array.isArray(hw.cpu_freqs) && hw.cpu_freqs.length
+    ? `<div class="srow"><span>${esc(BTI18N.t('hardware.frequency'))}</span><span></span><b>${esc(BTI18N.t('hardware.cpuFreq', { mhz: Math.round(hw.cpu_freqs.reduce((a, b) => a + b, 0) / hw.cpu_freqs.length) }))}${hw.cpu_governor ? ` <span class="u">· ${esc(hw.cpu_governor)}</span>` : ""}</b></div>` : "";
+  const cpuCol = `<div class="hw-col"><div class="blk"><h4 title="${esc(st.cpu_name || "")}">${esc(shortCpu(st.cpu_name) || "CPU")} <span>${num(hw.cpu) ? `${Math.round(hw.cpu)}%` : ""}</span></h4>${heat}${freq}</div></div>`;
   const ram = R ? labelledBar([[esc(BTI18N.t('hardware.experts')), "var(--t-cpu)", R.experts], [esc(BTI18N.t('hardware.other')), "var(--raised)", R.other],
     [esc(BTI18N.t('hardware.available')), "var(--basalt-800)", T - hw.ram_used]], T, 340) : bar(num(hw.ram_total) ? hw.ram_used / T : 0);
-  const disk = dh ? `<div class="dsk">${spark(tail(dh), nice(Math.max(10, ...dh.filter(num))))}</div>` : "<span></span>";
+  const ramHist = Array.isArray(hw.ram_hist) && hw.ram_hist.length > 1
+    ? `<div class="dsk">${spark(tail(hw.ram_hist), nice(Math.max(1, ...hw.ram_hist.filter(num))))}</div>` : "";
   const held = num(eng.expert_slots) && num(eng.expert_total) && eng.expert_total > 0 ? `${fmt(Math.min(eng.expert_slots, eng.expert_total))} <span class="u">of ${fmt(eng.expert_total)}</span>` : null;
-  // four blocks spread over the column's height, so a block without its pending rows leaves no hole
-  const sys = `<div class="blk"><h4 title="${esc(st.cpu_name || "")}">${esc(shortCpu(st.cpu_name) || "CPU")} <span>${num(hw.cpu) ? `${Math.round(hw.cpu)}%` : ""}</span></h4>${ccd}</div>`
-    + `<div class="blk"><h4>RAM <span>${gib(hw.ram_used)} / ${gib(hw.ram_total)} GiB</span></h4>${ram}</div>`
-    + `<div class="blk"><div class="srow"><span>${esc(BTI18N.t('hardware.read'))}</span>${disk}<b>${num(hw.disk_read_mb) ? hw.disk_read_mb.toFixed(1) : "-"} <span class="u">MB/s</span></b></div></div>`
+  const memoryCol = `<div class="hw-col"><div class="blk"><h4>RAM <span>${gib(hw.ram_used)} / ${gib(hw.ram_total)} GiB</span></h4>${ram}${ramHist}</div>`
     + cells([R ? [esc(BTI18N.t('hardware.pageCache')), `${gib(R.page_cache)} <span class="u">GiB</span>`] : null,
-      when(bw, [esc(BTI18N.t('hardware.ramBandwidth')), `${bw} <span class="u">GB/s</span>`]), held ? [esc(BTI18N.t('hardware.expertsInVram')), held, BTI18N.t('hardware.expertsHeldInVram')] : null, [esc(BTI18N.t('hardware.uptime')), esc(uptime())],
-      [esc(BTI18N.t('hardware.driver')), st.driver ? `${esc(st.driver)} <span class="u">CUDA ${esc(st.cuda || "-")}</span>` : "-"]]);
-  html($("#p-hw"), `<div class="hw"><div class="hw-g">${gpus}</div><div class="hw-s">${sys}</div></div>`);
+      num(hw.swap_total) ? [esc(BTI18N.t('hardware.swap')), `${gib(hw.swap_used)} <span class="u">/ ${gib(hw.swap_total)} GiB</span>`] : null,
+      num(hw.load_1m) ? [esc(BTI18N.t('hardware.loadAvg')), `${hw.load_1m.toFixed(2)} <span class="u">/ ${num(hw.load_5m) ? hw.load_5m.toFixed(2) : "-"} / ${num(hw.load_15m) ? hw.load_15m.toFixed(2) : "-"}</span>`] : null,
+      when(bw, [esc(BTI18N.t('hardware.ramBandwidth')), `${bw} <span class="u">GB/s</span>`]), held ? [esc(BTI18N.t('hardware.expertsInVram')), held, BTI18N.t('hardware.expertsHeldInVram')] : null]) + `</div>`;
+  // read (accent) over write (grey) on one chart, the two rates beside it
+  const diskBlk = dh || hw.disk_write_hist
+    ? `<div class="blk"><h4>${esc(BTI18N.t('hardware.read'))} <span>${num(hw.disk_read_mb) ? hw.disk_read_mb.toFixed(1) : "-"} · ${esc(BTI18N.t('hardware.write'))} ${num(hw.disk_write_mb) ? hw.disk_write_mb.toFixed(1) : "-"} <span class="u">MB/s</span></span></h4><div class="dsk">${dualSpark(dh || [], hw.disk_write_hist || [])}</div></div>` : "";
+  const storage = num(hw.disk_total) ? `<div class="blk"><h4>${esc(BTI18N.t('hardware.storage'))} <span>${gib(hw.disk_used)} / ${gib(hw.disk_total)} GiB</span></h4>${bar(hw.disk_used / hw.disk_total)}</div>` : "";
+  const network = Array.isArray(hw.network) && hw.network.some(n => (n.rx_total || 0) + (n.tx_total || 0) > 0)
+    ? `<div class="blk"><h4>${esc(BTI18N.t('hardware.network'))}</h4>${hw.network.filter(n => (n.rx_total || 0) + (n.tx_total || 0) > 0).map(n => {
+        const hist = (hw.network_hist || {})[n.name];
+        const chart = hist && hist.rx.length > 1 ? `<div class="dsk">${dualSpark(hist.rx, hist.tx)}</div>` : "";
+        return `<div><div class="srow"><span>${esc(n.name)}</span><span></span><b>${num(n.rx_mb) ? n.rx_mb.toFixed(1) : "-"} ↓ · ${num(n.tx_mb) ? n.tx_mb.toFixed(1) : "-"} ↑ <span class="u">MB/s</span></b></div>${chart}</div>`;
+      }).join("")}</div>` : "";
+  const storeCol = `<div class="hw-col">${diskBlk}${storage}${network}</div>`;
+  const sensorUnit = { temp: "°C", fan: " RPM", power: " W", voltage: " V" };
+  const sensors = Array.isArray(hw.sensors) && hw.sensors.length
+    ? `<div class="blk"><h4>${esc(BTI18N.t('hardware.sensors'))}</h4>${hw.sensors.map(c => `<div><b>${esc(c.name)}</b>${cells((c.readings || []).map(r => [esc(r.label), `${r.kind === "fan" ? Math.round(r.value) : Number(r.value).toFixed(2)}<span class="u">${sensorUnit[r.kind] || ""}</span>`]))}</div>`).join("")}</div>` : "";
+  const sensorCol = `<div class="hw-col">${sensors}`
+    + cells([[esc(BTI18N.t('hardware.uptime')), esc(uptime())],
+      [esc(BTI18N.t('hardware.driver')), st.driver ? `${esc(st.driver)} <span class="u">CUDA ${esc(st.cuda || "-")}</span>` : "-"]]) + `</div>`;
+  html($("#p-hw"), `<div class="hw"><div class="hw-g">${gpus}</div><div class="hw-s">${cpuCol}${memoryCol}${storeCol}${sensorCol}</div></div>`);
 }
 
 /* ---- the no-model screen saver: a field of basalt column tops seen from above, on its own. A soft band of light crosses it every ~40 s,
